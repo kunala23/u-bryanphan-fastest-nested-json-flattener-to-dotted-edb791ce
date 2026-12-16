@@ -1,73 +1,53 @@
-import { readFileSync, writeFileSync, readdirSync } from 'node:fs';
+import { readdirSync, readFileSync, writeFileSync, mkdirSync, rmSync, chmodSync } from 'node:fs';
+import { join } from 'node:path';
 
 const inDir = process.env.MAKEFUN_INPUT_DIR || '/input';
 const outDir = process.env.MAKEFUN_OUTPUT_DIR || '/output';
-const files = readdirSync(inDir);
-let inName = '';
-for (let i = 0; i < files.length; i++) {
-  if (files[i].endsWith('.in')) { inName = files[i]; break; }
-}
-const rows = JSON.parse(readFileSync(inDir + '/' + inName, 'utf8'));
 
-const colIndex = Object.create(null);
-const colNames = [];
-const cellVals = [];
-const cellCols = [];
-const rowStarts = new Int32Array(rows.length + 1);
-const NEEDS_QUOTE = /[",\n\r]/;
-
-function escapeCell(s) {
-  if (!NEEDS_QUOTE.test(s)) return s;
-  return '"' + (s.indexOf('"') === -1 ? s : s.replaceAll('"', '""')) + '"';
+function cellText(value) {
+  if (value === null) return '';
+  if (Array.isArray(value)) return JSON.stringify(value);
+  if (typeof value === 'string') return value;
+  return String(value);
 }
 
-function walk(obj, prefix) {
-  for (const k in obj) {
-    const v = obj[k];
-    const name = prefix === '' ? k : prefix + '.' + k;
-    if (v !== null && typeof v === 'object' && !Array.isArray(v)) {
-      walk(v, name);
+function flattenInto(obj, prefix, row, columns) {
+  for (const key of Object.keys(obj)) {
+    const name = prefix ? prefix + '.' + key : key;
+    const value = obj[key];
+    if (value !== null && typeof value === 'object' && !Array.isArray(value)) {
+      flattenInto(value, name, row, columns);
     } else {
-      let idx = colIndex[name];
-      if (idx === undefined) {
-        idx = colNames.length;
-        colIndex[name] = idx;
-        colNames.push(name);
-      }
-      let cell;
-      if (v === null) cell = '';
-      else if (typeof v === 'string') cell = escapeCell(v);
-      else if (typeof v === 'object') cell = escapeCell(JSON.stringify(v));
-      else cell = String(v);
-      cellCols.push(idx);
-      cellVals.push(cell);
+      row.set(name, cellText(value));
+      columns.add(name);
     }
   }
 }
 
-for (let r = 0; r < rows.length; r++) {
-  rowStarts[r] = cellVals.length;
-  walk(rows[r], '');
-}
-rowStarts[rows.length] = cellVals.length;
-
-const n = colNames.length;
-const sortedNames = colNames.slice().sort();
-const rank = new Int32Array(n);
-const header = new Array(n);
-for (let i = 0; i < n; i++) {
-  rank[colIndex[sortedNames[i]]] = i;
-  header[i] = escapeCell(sortedNames[i]);
-}
-
-const pieces = [header.join(',') + '\n'];
-for (let r = 0; r < rows.length; r++) {
-  const arr = new Array(n).fill('');
-  const end = rowStarts[r + 1];
-  for (let j = rowStarts[r]; j < end; j++) {
-    arr[rank[cellCols[j]]] = cellVals[j];
+function csvField(text) {
+  if (text.includes(',') || text.includes('"') || text.includes('\n') || text.includes('\r')) {
+    return '"' + text.replaceAll('"', '""') + '"';
   }
-  pieces.push(arr.join(',') + '\n');
+  return text;
 }
 
-writeFileSync(outDir + '/' + inName.slice(0, -3) + '.out', pieces.join(''));
+const inputName = readdirSync(inDir).filter((name) => name.endsWith('.in')).sort()[0];
+const rows = JSON.parse(readFileSync(join(inDir, inputName), 'utf8'));
+const columns = new Set();
+const flatRows = rows.map((obj) => {
+  const row = new Map();
+  flattenInto(obj, '', row, columns);
+  return row;
+});
+const header = [...columns].sort();
+const lines = [header.map(csvField).join(',')];
+for (const row of flatRows) {
+  lines.push(header.map((name) => csvField(row.get(name) ?? '')).join(','));
+}
+mkdirSync(outDir, { recursive: true });
+for (const name of readdirSync(outDir)) {
+  rmSync(join(outDir, name), { force: true });
+}
+const target = join(outDir, inputName.slice(0, -3) + '.out');
+writeFileSync(target, lines.join('\n') + '\n', 'utf8');
+chmodSync(target, 0o644);
