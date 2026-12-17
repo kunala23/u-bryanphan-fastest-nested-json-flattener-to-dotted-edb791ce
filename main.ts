@@ -3,51 +3,46 @@ import { join } from 'node:path';
 
 const inDir = process.env.MAKEFUN_INPUT_DIR || '/input';
 const outDir = process.env.MAKEFUN_OUTPUT_DIR || '/output';
+const inName = readdirSync(inDir).find((n) => n.endsWith('.in'));
+const rows = JSON.parse(readFileSync(join(inDir, inName), 'utf8'));
 
-function cellText(value) {
-  if (value === null) return '';
-  if (Array.isArray(value)) return JSON.stringify(value);
-  if (typeof value === 'string') return value;
-  return String(value);
-}
-
-function flattenInto(obj, prefix, row, columns) {
+const flatRows = [];
+const colSet = new Set();
+function walk(obj, prefix, out) {
   for (const key of Object.keys(obj)) {
     const name = prefix ? prefix + '.' + key : key;
-    const value = obj[key];
-    if (value !== null && typeof value === 'object' && !Array.isArray(value)) {
-      flattenInto(value, name, row, columns);
+    const val = obj[key];
+    if (val !== null && typeof val === 'object' && !Array.isArray(val)) {
+      walk(val, name, out);
     } else {
-      row.set(name, cellText(value));
-      columns.add(name);
+      out.set(name, val);
+      colSet.add(name);
     }
   }
 }
-
-function csvField(text) {
-  if (text.includes(',') || text.includes('"') || text.includes('\n') || text.includes('\r')) {
-    return '"' + text.replaceAll('"', '""') + '"';
-  }
-  return text;
+for (const row of rows) {
+  const out = new Map();
+  walk(row, '', out);
+  flatRows.push(out);
 }
 
-const inputName = readdirSync(inDir).filter((name) => name.endsWith('.in')).sort()[0];
-const rows = JSON.parse(readFileSync(join(inDir, inputName), 'utf8'));
-const columns = new Set();
-const flatRows = rows.map((obj) => {
-  const row = new Map();
-  flattenInto(obj, '', row, columns);
-  return row;
-});
-const header = [...columns].sort();
-const lines = [header.map(csvField).join(',')];
-for (const row of flatRows) {
-  lines.push(header.map((name) => csvField(row.get(name) ?? '')).join(','));
+const cols = [...colSet].sort(); // JS default UTF-16 order, per brief
+function cell(v) {
+  if (v === undefined || v === null) return '';
+  if (typeof v === 'string') return v;
+  return JSON.stringify(v);
 }
+function quote(s) {
+  return /[",\n\r]/.test(s) ? '"' + s.replaceAll('"', '""') + '"' : s;
+}
+
+const lines = [cols.map(quote).join(',')];
+for (const out of flatRows) {
+  lines.push(cols.map((c) => quote(cell(out.get(c)))).join(','));
+}
+
 mkdirSync(outDir, { recursive: true });
-for (const name of readdirSync(outDir)) {
-  rmSync(join(outDir, name), { force: true });
-}
-const target = join(outDir, inputName.slice(0, -3) + '.out');
-writeFileSync(target, lines.join('\n') + '\n', 'utf8');
-chmodSync(target, 0o644);
+for (const name of readdirSync(outDir)) rmSync(join(outDir, name), { force: true });
+const outPath = join(outDir, inName.replace(/\.in$/, '.out'));
+writeFileSync(outPath, lines.join('\n') + '\n', 'utf8');
+chmodSync(outPath, 0o644);
